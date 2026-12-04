@@ -10,10 +10,10 @@ struct KreoBeatCLI {
         let args = CommandLine.arguments
         if args.contains("--help") || args.contains("-h") {
             print("""
-            kreo-beat-cli — Live Beat & Song Color RGB Sync for Kreo Swarm (USB-C)
+            macos-beat-cli — Live Beat & Song Color RGB Sync for compatible keyboards (USB-C)
 
             Usage:
-              kreo-beat-cli [options]
+              macos-beat-cli [options]
 
             Options:
               --mode <name>       Visualizer mode: beat_pulse_ripple | spectrum_bars | song_aura_flash | tri_zone | beat_wave | beat_drops
