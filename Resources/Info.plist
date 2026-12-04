@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>KreoBeat</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.kreo.beat</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>KreoBeat</string>
+    <key>CFBundleDisplayName</key>
+    <string>KreoBeat</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1.0.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.2</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>KreoBeat listens to system audio playback to sync your Kreo Swarm RGB lighting with song beats and frequencies.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>KreoBeat reads the current song title and album cover from Apple Music or Spotify to match keyboard colors to your music.</string>
+    <key>NSInputMonitoringUsageDescription</key>
+    <string>KreoBeat uses USB HID Input Monitoring access to stream live beat-synced RGB colors to your Kreo Swarm keyboard.</string>
+</dict>
+</plist>
