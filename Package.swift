@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "KreoBeat",
+    name: "MacOsBeat",
     platforms: [
         .macOS(.v14)
     ],
@@ -11,8 +11,8 @@ let package = Package(
         .library(name: "AudioEngine", targets: ["AudioEngine"]),
         .library(name: "ColorEngine", targets: ["ColorEngine"]),
         .library(name: "Visualizers", targets: ["Visualizers"]),
-        .executable(name: "KreoBeat", targets: ["KreoBeatApp"]),
-        .executable(name: "kreo-beat-cli", targets: ["KreoBeatCLI"])
+        .executable(name: "MacOsBeat", targets: ["KreoBeatApp"]),
+        .executable(name: "macos-beat-cli", targets: ["KreoBeatCLI"])
     ],
     targets: [
         .target(
