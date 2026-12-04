@@ -4,10 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT_DIR"
 
-echo "Building KreoBeat (release)..."
+echo "Building MacOsBeat (release)..."
 swift build -c release
 
-APP_DIR="$ROOT_DIR/build/KreoBeat.app"
+APP_DIR="$ROOT_DIR/build/MacOsBeat.app"
 CONTENTS="$APP_DIR/Contents"
 MACOS="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
@@ -16,10 +16,10 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS" "$RESOURCES"
 
 # Keep only the main bundle executable inside Contents/MacOS for clean TCC identity
-cp ".build/release/KreoBeat" "$MACOS/KreoBeat"
-cp ".build/release/kreo-beat-cli" "$ROOT_DIR/build/kreo-beat-cli"
+cp ".build/release/MacOsBeat" "$MACOS/MacOsBeat"
+cp ".build/release/macos-beat-cli" "$ROOT_DIR/build/macos-beat-cli"
 cp "Resources/Info.plist" "$CONTENTS/Info.plist"
-chmod +x "$MACOS/KreoBeat" "$ROOT_DIR/build/kreo-beat-cli"
+chmod +x "$MACOS/MacOsBeat" "$ROOT_DIR/build/macos-beat-cli"
 
 if command -v xattr >/dev/null 2>&1; then
     xattr -cr "$APP_DIR" || true
@@ -37,7 +37,7 @@ if [ ! -w "$INSTALL_DIR" ]; then
     INSTALL_DIR="$HOME/Applications"
     mkdir -p "$INSTALL_DIR"
 fi
-INSTALLED_APP="$INSTALL_DIR/KreoBeat.app"
+INSTALLED_APP="$INSTALL_DIR/MacOsBeat.app"
 rm -rf "$INSTALLED_APP"
 ditto "$APP_DIR" "$INSTALLED_APP"
 if command -v xattr >/dev/null 2>&1; then
