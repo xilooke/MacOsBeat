@@ -16,9 +16,9 @@ public enum KeyboardConnectionState: Equatable, Sendable {
     public var statusText: String {
         switch self {
         case .disconnected:
-            return "Kreo Swarm not detected — plug in via USB-C"
+            return "Compatible keyboard not detected — connect via USB-C"
         case .wirelessDongleOnly:
-            return "2.4G Dongle detected — connect USB-C cable for live RGB sync"
+            return "2.4G dongle detected — connect a USB-C cable for live RGB sync"
         case .permissionDenied(let message):
             return message
         case .connectedUSB(let name):
@@ -151,7 +151,7 @@ public final class KreoHIDController: @unchecked Sendable {
                 _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
             }
             connectionState = .permissionDenied(
-                "Input Monitoring permission needed — enable KreoBeat in System Settings, then click Retry or reopen."
+                "Input Monitoring permission needed — enable MacOsBeat in System Settings, then click Retry or reopen."
             )
             schedulePermissionRetryTimer()
         } else if case .permissionDenied = connectionState {
@@ -290,7 +290,7 @@ public final class KreoHIDController: @unchecked Sendable {
             lastError = String(format: "HID manager open failed (0x%08x)", rc)
             if rc == kIOReturnNotPermitted {
                 connectionState = .permissionDenied(
-                    "macOS blocked HID access (0xe00002e2). If already enabled, remove (-) and re-add KreoBeat in Input Monitoring."
+                    "macOS blocked HID access (0xe00002e2). If already enabled, remove (-) and re-add MacOsBeat in Input Monitoring."
                 )
             }
         }
@@ -336,11 +336,11 @@ public final class KreoHIDController: @unchecked Sendable {
             let access = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
             if access == kIOHIDAccessTypeGranted {
                 connectionState = .permissionDenied(
-                    "Input Monitoring appears enabled, but macOS returned 0x\(String(format: "%08x", rc)). Remove (-) and re-add KreoBeat in Input Monitoring, then reopen."
+                    "Input Monitoring appears enabled, but macOS returned 0x\(String(format: "%08x", rc)). Remove (-) and re-add MacOsBeat in Input Monitoring, then reopen."
                 )
             } else {
                 connectionState = .permissionDenied(
-                    "Allow KreoBeat in System Settings > Privacy & Security > Input Monitoring, then click Retry."
+                    "Allow MacOsBeat in System Settings > Privacy & Security > Input Monitoring, then click Retry."
                 )
             }
             schedulePermissionRetryTimer()
