@@ -51,10 +51,10 @@ struct ContentView: View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text("KreoBeat")
+                    Text("MacOsBeat")
                         .font(.system(size: 22, weight: .bold, design: .rounded))
                         .foregroundStyle(inkPrimary)
-                    Text("SWARM 75")
+                    Text("LIVE RGB")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
