@@ -27,7 +27,7 @@ struct KreoBeatApp: App {
     @StateObject private var coordinator = SyncCoordinator()
 
     var body: some Scene {
-        Window("KreoBeat — Kreo Swarm RGB Sync", id: "main") {
+        Window("MacOsBeat — Live RGB Studio", id: "main") {
             ContentView(coordinator: coordinator)
                 .onAppear {
                     appDelegate.coordinator = coordinator
@@ -36,7 +36,7 @@ struct KreoBeatApp: App {
         }
         .defaultSize(width: 860, height: 740)
 
-        MenuBarExtra("KreoBeat", systemImage: coordinator.isSyncEnabled ? "waveform.circle.fill" : "waveform.circle") {
+        MenuBarExtra("MacOsBeat", systemImage: coordinator.isSyncEnabled ? "waveform.circle.fill" : "waveform.circle") {
             MenuBarContent(coordinator: coordinator)
         }
     }
@@ -86,11 +86,11 @@ struct MenuBarContent: View {
             }
 
             Divider()
-            Button("Open KreoBeat Studio") {
+            Button("Open MacOsBeat Studio") {
                 NSApp.activate(ignoringOtherApps: true)
                 openWindow(id: "main")
             }
-            Button("Quit KreoBeat") {
+            Button("Quit MacOsBeat") {
                 coordinator.shutdown()
                 NSApp.terminate(nil)
             }
