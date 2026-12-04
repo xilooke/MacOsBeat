@@ -62,7 +62,7 @@ public final class SystemAudioTap: @unchecked Sendable {
         ringBuffer.reset()
 
         let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-        tapDesc.name = "KreoBeatSystemTap"
+        tapDesc.name = "MacOsBeatSystemTap"
         tapDesc.muteBehavior = .unmuted
 
         var newTapID: AudioObjectID = kAudioObjectUnknown
@@ -90,7 +90,7 @@ public final class SystemAudioTap: @unchecked Sendable {
         }
 
         let aggDesc: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "KreoBeatAudioTapDevice",
+            kAudioAggregateDeviceNameKey: "MacOsBeatAudioTapDevice",
             kAudioAggregateDeviceUIDKey: "com.kreo.beat.tap.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceTapAutoStartKey: true,
