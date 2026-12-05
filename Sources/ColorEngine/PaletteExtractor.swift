@@ -81,6 +81,67 @@ public enum PaletteExtractor {
         return extract(fromRGBA: rgba, pixelCount: width * height)
     }
 
+    public static func extract(
+        fromBGRA baseAddress: UnsafePointer<UInt8>,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int
+    ) -> SongPalette? {
+        guard width > 0, height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            let rowPtr = baseAddress.advanced(by: y * bytesPerRow)
+            for x in 0..<width {
+                let src = x * 4
+                let dst = (y * width + x) * 4
+                rgba[dst] = rowPtr[src + 2]     // R
+                rgba[dst + 1] = rowPtr[src + 1] // G
+                rgba[dst + 2] = rowPtr[src]     // B
+                rgba[dst + 3] = 255
+            }
+        }
+        return extract(fromRGBA: rgba, pixelCount: width * height)
+    }
+
+    /// Samples a normalized `gridCols x gridRows` spatial color grid from a live BGRA frame.
+    public static func sampleSpatialGrid(
+        fromBGRA baseAddress: UnsafePointer<UInt8>,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        gridCols: Int = 16,
+        gridRows: Int = 6
+    ) -> [LEDColor] {
+        guard width > 0, height > 0, gridCols > 0, gridRows > 0 else { return [] }
+        var grid = [LEDColor](repeating: .black, count: gridCols * gridRows)
+
+        for gy in 0..<gridRows {
+            let yStart = (gy * height) / gridRows
+            let yEnd = max(yStart + 1, ((gy + 1) * height) / gridRows)
+            for gx in 0..<gridCols {
+                let xStart = (gx * width) / gridCols
+                let xEnd = max(xStart + 1, ((gx + 1) * width) / gridCols)
+                var rSum = 0.0, gSum = 0.0, bSum = 0.0
+                var samples = 0.0
+                for y in yStart..<yEnd {
+                    let rowPtr = baseAddress.advanced(by: y * bytesPerRow)
+                    for x in xStart..<xEnd {
+                        let px = x * 4
+                        rSum += Double(rowPtr[px + 2]) / 255.0
+                        gSum += Double(rowPtr[px + 1]) / 255.0
+                        bSum += Double(rowPtr[px]) / 255.0
+                        samples += 1.0
+                    }
+                }
+                if samples > 0 {
+                    let raw = LEDColor(red: rSum / samples, green: gSum / samples, blue: bSum / samples)
+                    grid[gy * gridCols + gx] = raw.boostedVibrancy(minSaturation: 0.25, minValue: 0.12)
+                }
+            }
+        }
+        return grid
+    }
+
     public static func extract(fromRGBA rgba: [UInt8], pixelCount: Int) -> SongPalette? {
         guard rgba.count >= pixelCount * 4, pixelCount > 0 else { return nil }
 

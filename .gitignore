@@ -1,10 +1,7 @@
-# Swift Package Manager
 .build/
 .swiftpm/
-
-# Generated app and CLI builds
 build/
-DerivedData/
-
-# macOS
 .DS_Store
+*.xcuserdata
+*.xcworkspace
+DerivedData/

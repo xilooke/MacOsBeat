@@ -19,10 +19,12 @@ public enum KreoProtocol {
     // Read queries
     public static let readProfileCommand: [UInt8] = [0x84, 0x00, 0x00, 0x01, 0x00, 0x80]
     public static let readLightTableCommand: [UInt8] = [0x8A, 0x00, 0x00, 0x01, 0x00, 0xE3, 0x01]
+    public static let readKeymapCommand: [UInt8] = [0x83, 0x00, 0x00, 0x01, 0x00, 0xF8, 0x01]
     public static let prepareCustomWriteCommand: [UInt8] = [0x86, 0x00, 0x00, 0x01, 0x00, 0x7A, 0x01]
 
-    // Write headers (following report ID 0x06)
+    // Write headers (following report ID 0x06 or variant 0x08)
     public static let streamHeader: [UInt8] = [0x06, 0x08, 0x00, 0x00, 0x01, 0x00, 0x7A, 0x01]
+    public static let variantStreamHeader: [UInt8] = [0x08, 0x0A, 0x7A, 0x01, 0x00, 0x00, 0x00]
     public static let customHeader: [UInt8] = [0x06, 0x06, 0x00, 0x00, 0x01, 0x00, 0x7A, 0x01]
     public static let profileWriteHeader: [UInt8] = [0x06, 0x04, 0x00, 0x00, 0x01, 0x00, 0x80, 0x00]
 
@@ -31,15 +33,32 @@ public enum KreoProtocol {
     public static let staticModeID = 1
     public static let customModeID = 277
 
-    /// Builds a 520-byte `0x06 0x08` real-time RAM streaming packet with interleaved `[R, G, B]` per LED slot.
-    public static func buildLiveStreamInterleavedReport(frame: [LEDColor]) -> [UInt8] {
-        var packet = [UInt8](repeating: 0, count: reportLength)
-        for i in 0..<streamHeader.count {
-            packet[i] = streamHeader[i]
+    public static func streamHeader(for kind: StreamHeaderKind) -> [UInt8] {
+        switch kind {
+        case .standard0608:
+            return streamHeader
+        case .variant080A:
+            return variantStreamHeader
         }
-        let count = min(frame.count, ledCount)
+    }
+
+    /// Builds a real-time RAM streaming packet (`0x06 0x08` or `0x08 0x0A`) with interleaved `[R, G, B]` per LED slot.
+    public static func buildLiveStreamInterleavedReport(
+        frame: [LEDColor],
+        streamKind: StreamHeaderKind = .standard0608,
+        reportLength length: Int = reportLength
+    ) -> [UInt8] {
+        let header = streamHeader(for: streamKind)
+        let targetLength = max(header.count + 3, length)
+        var packet = [UInt8](repeating: 0, count: targetLength)
+        for i in 0..<header.count {
+            packet[i] = header[i]
+        }
+        let payloadOffset = header.count
+        let maxCapacity = max(0, (targetLength - payloadOffset) / 3)
+        let count = min(frame.count, min(ledCount, maxCapacity))
         for i in 0..<count {
-            let base = 8 + (i * 3)
+            let base = payloadOffset + (i * 3)
             packet[base] = frame[i].r
             packet[base + 1] = frame[i].g
             packet[base + 2] = frame[i].b
@@ -47,26 +66,40 @@ public enum KreoProtocol {
         return packet
     }
 
-    /// Builds a 520-byte `0x06 0x08` packet using planar `[R*126, G*126, B*126]` layout.
-    public static func buildLiveStreamPlanarReport(frame: [LEDColor]) -> [UInt8] {
-        buildPlanarReport(header: streamHeader, frame: frame)
+    /// Builds a real-time packet (`0x06 0x08` or `0x08 0x0A`) using planar `[R*N, G*N, B*N]` layout.
+    public static func buildLiveStreamPlanarReport(
+        frame: [LEDColor],
+        streamKind: StreamHeaderKind = .standard0608,
+        reportLength length: Int = reportLength
+    ) -> [UInt8] {
+        buildPlanarReport(header: streamHeader(for: streamKind), frame: frame, reportLength: length)
     }
 
     /// Builds a 520-byte `0x06 0x06` custom per-key static frame packet (planar layout).
-    public static func buildCustomPlanarReport(frame: [LEDColor]) -> [UInt8] {
-        buildPlanarReport(header: customHeader, frame: frame)
+    public static func buildCustomPlanarReport(
+        frame: [LEDColor],
+        reportLength length: Int = reportLength
+    ) -> [UInt8] {
+        buildPlanarReport(header: customHeader, frame: frame, reportLength: length)
     }
 
-    private static func buildPlanarReport(header: [UInt8], frame: [LEDColor]) -> [UInt8] {
-        var packet = [UInt8](repeating: 0, count: reportLength)
+    private static func buildPlanarReport(
+        header: [UInt8],
+        frame: [LEDColor],
+        reportLength length: Int = reportLength
+    ) -> [UInt8] {
+        let targetLength = max(header.count + 3, length)
+        var packet = [UInt8](repeating: 0, count: targetLength)
         for i in 0..<header.count {
             packet[i] = header[i]
         }
-        let count = min(frame.count, ledCount)
+        let payloadOffset = header.count
+        let slotsPerChannel = min(ledCount, max(0, (targetLength - payloadOffset) / 3))
+        let count = min(frame.count, slotsPerChannel)
         for i in 0..<count {
-            packet[8 + i] = frame[i].r
-            packet[8 + ledCount + i] = frame[i].g
-            packet[8 + (ledCount * 2) + i] = frame[i].b
+            packet[payloadOffset + i] = frame[i].r
+            packet[payloadOffset + slotsPerChannel + i] = frame[i].g
+            packet[payloadOffset + (slotsPerChannel * 2) + i] = frame[i].b
         }
         return packet
     }

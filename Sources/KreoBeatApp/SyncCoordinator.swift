@@ -17,7 +17,17 @@ public final class SyncCoordinator: ObservableObject {
     }
 
     @Published public var visualizerMode: VisualizerMode {
-        didSet { UserDefaults.standard.set(visualizerMode.rawValue, forKey: "kreo.visualizerMode") }
+        didSet {
+            UserDefaults.standard.set(visualizerMode.rawValue, forKey: "kreo.visualizerMode")
+            updateScreenSamplerState()
+        }
+    }
+
+    @Published public var layoutPreset: KeyboardLayoutPreset {
+        didSet {
+            UserDefaults.standard.set(layoutPreset.rawValue, forKey: "kreo.layoutPreset")
+            refreshActiveLayout()
+        }
     }
 
     @Published public var colorSource: ColorSource {
@@ -75,6 +85,8 @@ public final class SyncCoordinator: ObservableObject {
     }
 
     @Published public private(set) var connectionState: KeyboardConnectionState = .disconnected
+    @Published public private(set) var connectedKeyboard: ConnectedKeyboardInfo?
+    @Published public private(set) var activeLayout: KeyboardLayout = KreoKeyMatrix.swarm75Layout
     @Published public private(set) var audioState: AudioCaptureState = .stopped
     @Published public private(set) var screenAccessStatus: ScreenCaptureAccessStatus = .unknown
     @Published public private(set) var nowPlaying: NowPlayingInfo = .empty
@@ -109,6 +121,7 @@ public final class SyncCoordinator: ObservableObject {
         self.beatAnalyzer = BeatAnalyzer(fftSize: 2048, bandCount: initialBands)
         self.isSyncEnabled = defaults.object(forKey: "kreo.syncEnabled") as? Bool ?? true
         self.visualizerMode = VisualizerMode(rawValue: defaults.string(forKey: "kreo.visualizerMode") ?? "") ?? .beatPulseRipple
+        self.layoutPreset = KeyboardLayoutPreset(rawValue: defaults.string(forKey: "kreo.layoutPreset") ?? "") ?? .auto
         self.colorSource = ColorSource(rawValue: defaults.string(forKey: "kreo.colorSource") ?? "") ?? .auto
         self.protocolMode = StreamProtocolMode(rawValue: defaults.string(forKey: "kreo.protocolMode") ?? "") ?? .liveInterleaved
         self.targetFPS = max(15, min(60, defaults.object(forKey: "kreo.targetFPS") as? Double ?? 36.0))
@@ -152,6 +165,9 @@ public final class SyncCoordinator: ObservableObject {
                     guard let self else { return }
                     if !self.connectionState.isStreamable {
                         self.retryHIDConnection()
+                    }
+                    if self.isSyncEnabled && self.needsScreenCapture {
+                        self.retryScreenCapture()
                     }
                 }
             }
@@ -201,6 +217,23 @@ public final class SyncCoordinator: ObservableObject {
         updateScreenSamplerState()
     }
 
+    public func retryScreenCapture() {
+        screenSampler.refreshPermissionStatus()
+        screenSampler.restart()
+        screenAccessStatus = screenSampler.accessStatus
+    }
+
+    public func relaunchApp() {
+        let url = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in
+            Task { @MainActor in
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
     public func openInputMonitoringSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
             NSWorkspace.shared.open(url)
@@ -222,8 +255,16 @@ public final class SyncCoordinator: ObservableObject {
 
     private func setupCallbacks() {
         hidController.onConnectionChange = { [weak self] state in
-            self?.connectionState = state
-            self?.hidErrorDetail = self?.hidController.lastError
+            guard let self else { return }
+            self.connectionState = state
+            self.connectedKeyboard = self.hidController.connectedDeviceInfo
+            self.hidErrorDetail = self.hidController.lastError
+            self.refreshActiveLayout()
+        }
+        hidController.onLayoutDetected = { [weak self] _ in
+            guard let self else { return }
+            self.connectedKeyboard = self.hidController.connectedDeviceInfo
+            self.refreshActiveLayout()
         }
         audioTap.onStateChange = { [weak self] state in
             self?.audioState = state
@@ -232,6 +273,18 @@ public final class SyncCoordinator: ObservableObject {
             self?.nowPlaying = info
             self?.artworkImage = image
         }
+    }
+
+    private func refreshActiveLayout() {
+        if layoutPreset == .auto {
+            activeLayout = hidController.detectedLayout
+        } else {
+            activeLayout = SupportedKeyboards.layout(for: layoutPreset)
+        }
+    }
+
+    private var needsScreenCapture: Bool {
+        colorSource == .screenColors || visualizerMode == .screenAmbilight
     }
 
     private func handleSyncToggle() {
@@ -252,7 +305,7 @@ public final class SyncCoordinator: ObservableObject {
     }
 
     private func updateScreenSamplerState() {
-        if isSyncEnabled && colorSource == .screenColors {
+        if isSyncEnabled && needsScreenCapture {
             screenSampler.start()
         } else {
             screenSampler.stop()
@@ -320,8 +373,11 @@ public final class SyncCoordinator: ObservableObject {
         metrics = nextMetrics
 
         screenAccessStatus = screenSampler.accessStatus
+        let effectiveColorSource: ColorSource = (visualizerMode == .screenAmbilight && colorSource == .auto)
+            ? .screenColors
+            : colorSource
         let resolvedPalette = colorCoordinator.resolvePalette(
-            source: colorSource,
+            source: effectiveColorSource,
             nowPlaying: nowPlaying,
             spectralColor: nextMetrics.spectralColor,
             screenPalette: screenSampler.latestPalette,
@@ -331,12 +387,18 @@ public final class SyncCoordinator: ObservableObject {
         activePalette = resolvedPalette
         activeColorSourceLabel = colorCoordinator.activeSourceDescription
 
+        let activeGrid: [LEDColor]? = (needsScreenCapture && !screenSampler.latestGrid.isEmpty)
+            ? screenSampler.latestGrid
+            : nil
+
         let frame = visualizer.renderFrame(
             mode: visualizerMode,
             metrics: nextMetrics,
             palette: resolvedPalette,
             brightness: brightness,
-            dt: dt
+            dt: dt,
+            layout: activeLayout,
+            screenGrid: activeGrid
         )
         currentFrame = frame
 
@@ -347,12 +409,15 @@ public final class SyncCoordinator: ObservableObject {
     private func buildHardwareTestFrame(progress: Double) -> [LEDColor] {
         var frame = [LEDColor](repeating: .black, count: KreoKeyMatrix.totalLEDCount)
         let pal = SongPalette.defaultWarmOrange
-        for key in KreoKeyMatrix.keys {
-            let wave = 0.5 + 0.5 * sin((key.centerX * 1.4 - progress * 2.2) * .pi * 2.0)
+        for key in activeLayout.keys {
+            let nx = key.normalizedX(widthUnits: activeLayout.widthUnits)
+            let wave = 0.5 + 0.5 * sin((nx * 1.4 - progress * 2.2) * .pi * 2.0)
             let c = wave < 0.5
                 ? pal.primary.blended(with: pal.secondary, t: wave * 2.0)
                 : pal.secondary.blended(with: pal.accent, t: (wave - 0.5) * 2.0)
-            frame[key.ledIndex] = c.scaled(by: brightness)
+            if key.ledIndex >= 0 && key.ledIndex < frame.count {
+                frame[key.ledIndex] = c.scaled(by: brightness)
+            }
         }
         return frame
     }

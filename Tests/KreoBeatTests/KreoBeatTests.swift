@@ -183,4 +183,127 @@ final class KreoBeatTests: XCTestCase {
         let col15TopLum = max(specFrame[90].r, specFrame[90].g, specFrame[90].b)
         XCTAssertGreaterThan(col15TopLum, escLum)
     }
+
+    func testSupportedKeyboardsMatchingAndAllLayoutPresetsValid() {
+        XCTAssertTrue(SupportedKeyboards.isSupportedHIDDevice(
+            vendorID: 0x258A, productID: 0x010C, usagePage: 0xFF00, productName: "Kreo Swarm", maxFeatureReportSize: 520
+        ))
+        XCTAssertTrue(SupportedKeyboards.isSupportedHIDDevice(
+            vendorID: 0x258A, productID: 0x0151, usagePage: 0xFF00, productName: "RK R75", maxFeatureReportSize: 520
+        ))
+        XCTAssertTrue(SupportedKeyboards.isSupportedHIDDevice(
+            vendorID: 0x258A, productID: 0x0112, usagePage: 0xFF00, productName: "Kzzi K75", maxFeatureReportSize: 300
+        ))
+        XCTAssertTrue(SupportedKeyboards.isSupportedHIDDevice(
+            vendorID: 0x05AC, productID: 0x024F, usagePage: 0xFF00, productName: "Monka A87", maxFeatureReportSize: 520
+        ))
+        // Real Apple keyboards or < 300B reports must never match
+        XCTAssertFalse(SupportedKeyboards.isSupportedHIDDevice(
+            vendorID: 0x05AC, productID: 0x024F, usagePage: 0xFF00, productName: "Apple Internal Keyboard", maxFeatureReportSize: 520
+        ))
+        XCTAssertFalse(SupportedKeyboards.isSupportedHIDDevice(
+            vendorID: 0x258A, productID: 0x010C, usagePage: 0xFF00, productName: "Tiny Report", maxFeatureReportSize: 64
+        ))
+
+        let presets: [KeyboardLayoutPreset] = [.swarm75, .compact68, .tkl87, .compact99, .full104]
+        for preset in presets {
+            let layout = SupportedKeyboards.layout(for: preset)
+            XCTAssertGreaterThanOrEqual(layout.keys.count, 68)
+            let uniqueIndices = Set(layout.keys.map(\.ledIndex))
+            XCTAssertEqual(uniqueIndices.count, layout.keys.count, "Duplicate LED indices in \(preset)")
+            for key in layout.keys {
+                XCTAssertGreaterThanOrEqual(key.ledIndex, 0)
+                XCTAssertLessThan(key.ledIndex, KreoKeyMatrix.totalLEDCount)
+            }
+        }
+    }
+
+    func testVariant080AAnd300BReportBuildersAndKeymapDiscovery() {
+        var frame = [LEDColor](repeating: .black, count: KreoKeyMatrix.totalLEDCount)
+        frame[0] = LEDColor(12, 34, 56)
+        frame[120] = LEDColor(200, 100, 50)
+
+        let pkt080A = KreoProtocol.buildLiveStreamInterleavedReport(
+            frame: frame,
+            streamKind: .variant080A,
+            reportLength: 520
+        )
+        XCTAssertEqual(pkt080A.count, 520)
+        XCTAssertEqual(Array(pkt080A[0..<7]), [0x08, 0x0A, 0x7A, 0x01, 0x00, 0x00, 0x00])
+        XCTAssertEqual(pkt080A[7], 12)
+        XCTAssertEqual(pkt080A[8], 34)
+        XCTAssertEqual(pkt080A[9], 56)
+
+        let pkt300 = KreoProtocol.buildLiveStreamInterleavedReport(
+            frame: frame,
+            streamKind: .standard0608,
+            reportLength: 300
+        )
+        XCTAssertEqual(pkt300.count, 300)
+        XCTAssertEqual(pkt300[8], 12)
+
+        // Synthetic 0x06 0x83 keymap response (520 bytes) with 25 populated slots
+        var keymap = [UInt8](repeating: 0, count: 520)
+        for slot in 0..<25 {
+            let o = 8 + slot * 4
+            keymap[o + 3] = UInt8(4 + slot) // HID keycode A..Y
+        }
+        let discovered = SupportedKeyboards.layoutFromKeymapResponse(keymap, deviceName: "Test Board")
+        XCTAssertNotNil(discovered)
+        XCTAssertEqual(discovered?.keys.count, 25)
+    }
+
+    func testScreenBGRAPaletteSpatialGridAndLiveAmbilightDuringSilence() {
+        let w = 16
+        let h = 6
+        let bpr = w * 4
+        var bgra = [UInt8](repeating: 0, count: h * bpr)
+        for y in 0..<h {
+            for x in 0..<w {
+                let off = y * bpr + x * 4
+                if x < w / 2 {
+                    // Left half bright cyan-blue in BGRA -> B=250, G=190, R=20, A=255
+                    bgra[off] = 250; bgra[off + 1] = 190; bgra[off + 2] = 20; bgra[off + 3] = 255
+                } else {
+                    // Right half warm orange in BGRA -> B=30, G=140, R=255, A=255
+                    bgra[off] = 30; bgra[off + 1] = 140; bgra[off + 2] = 255; bgra[off + 3] = 255
+                }
+            }
+        }
+
+        let palette = bgra.withUnsafeBufferPointer { buf in
+            PaletteExtractor.extract(fromBGRA: buf.baseAddress!, width: w, height: h, bytesPerRow: bpr)
+        }
+        XCTAssertNotNil(palette)
+
+        let grid = bgra.withUnsafeBufferPointer { buf in
+            PaletteExtractor.sampleSpatialGrid(
+                fromBGRA: buf.baseAddress!,
+                width: w,
+                height: h,
+                bytesPerRow: bpr,
+                gridCols: ScreenColorSampler.gridCols,
+                gridRows: ScreenColorSampler.gridRows
+            )
+        }
+        XCTAssertEqual(grid.count, 16 * 6)
+        // Left edge cell should have higher blue than red; right edge cell should have higher red than blue
+        XCTAssertGreaterThan(grid[0].b, grid[0].r)
+        XCTAssertGreaterThan(grid[15].r, grid[15].b)
+
+        // Screen Ambilight must keep full spatial screen colors even when audio is silent!
+        let engine = VisualizerEngine()
+        let frame = engine.renderFrame(
+            mode: .screenAmbilight,
+            metrics: .silent,
+            palette: .defaultWarmOrange,
+            brightness: 1.0,
+            dt: 1.0 / 30.0,
+            layout: KreoKeyMatrix.tkl87Layout,
+            screenGrid: grid
+        )
+        // Leftmost key (ESC = ledIndex 0) should be blue-ish, rightmost key (PAUSE = 17*6+0 = 102) should be orange-ish
+        XCTAssertGreaterThan(frame[0].b, frame[0].r)
+        XCTAssertGreaterThan(frame[102].r, frame[102].b)
+    }
 }

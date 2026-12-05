@@ -16,8 +16,8 @@ struct KreoBeatCLI {
               macos-beat-cli [options]
 
             Options:
-              --mode <name>       Visualizer mode: beat_pulse_ripple | spectrum_bars | song_aura_flash | tri_zone | beat_wave | beat_drops
-              --color <source>    Color source: auto | album_art | audio_spectrum | custom
+              --mode <name>       Visualizer mode: beat_pulse_ripple | spectrum_bars | song_aura_flash | screen_ambilight | tri_zone | beat_wave | beat_drops
+              --color <source>    Color source: auto | album_art | audio_spectrum | screen_colors | custom
               --protocol <proto>  HID protocol: live_interleaved | live_planar | custom_planar | global_static
               --bands <32|64>     Spectrum analyzer bands: 32 or 64 (default: 64)
               --fps <n>           Refresh rate 15..60 (default: 36)
@@ -48,8 +48,13 @@ struct KreoBeatCLI {
         let audioTap = SystemAudioTap()
         let analyzer = BeatAnalyzer(fftSize: 2048, bandCount: bandCount)
         let nowPlaying = NowPlayingMonitor()
+        let screenSampler = ScreenColorSampler()
         let colorCoord = ColorSourceCoordinator()
         let visualizer = VisualizerEngine()
+        let needsScreen = (colorSource == .screenColors || mode == .screenAmbilight)
+        if needsScreen && !runTestOnly && !runProbeOnly {
+            screenSampler.start()
+        }
 
         hid.onConnectionChange = { state in
             print("[HID]", state.statusText)
@@ -60,6 +65,10 @@ struct KreoBeatCLI {
             audioTap.start()
             nowPlaying.start()
             RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+            if let dev = hid.connectedDeviceInfo {
+                print("[Device]", "\(dev.displayTitle) (\(dev.vidPidLabel)) layout=\(hid.detectedLayout.name) protocol=\(dev.streamKind)")
+            }
+            print("[SupportedCount]", SupportedKeyboards.catalog.count)
             print("[Audio]", audioTap.state)
             let np = nowPlaying.currentInfo
             print("[NowPlaying]", np.hasTrack ? "\(np.title) - \(np.artist) (playing=\(np.isPlaying))" : "none")
@@ -81,13 +90,16 @@ struct KreoBeatCLI {
                 exit(1)
             }
             print("Running 2s rainbow test via \(proto.displayName)...")
+            let layout = hid.detectedLayout
             let steps = 50
             for step in 0..<steps {
                 let p = Double(step) / Double(steps)
                 var frame = [LEDColor](repeating: .black, count: KreoKeyMatrix.totalLEDCount)
-                for key in KreoKeyMatrix.keys {
-                    let hue = (key.centerX * 0.7 + p * 1.5).truncatingRemainder(dividingBy: 1.0)
-                    frame[key.ledIndex] = LEDColor.fromHSV(h: hue, s: 1.0, v: brightness)
+                for key in layout.keys {
+                    let hue = (key.normalizedX(widthUnits: layout.widthUnits) * 0.7 + p * 1.5).truncatingRemainder(dividingBy: 1.0)
+                    if key.ledIndex >= 0 && key.ledIndex < frame.count {
+                        frame[key.ledIndex] = LEDColor.fromHSV(h: hue, s: 1.0, v: brightness)
+                    }
                 }
                 hid.submitFrame(frame, mode: proto)
                 Thread.sleep(forTimeInterval: 0.04)
@@ -106,6 +118,7 @@ struct KreoBeatCLI {
         sigSrc.setEventHandler {
             print("\nRestoring keyboard lighting and exiting...")
             audioTap.stop()
+            screenSampler.stop()
             nowPlaying.stop()
             hid.restoreOriginalLighting()
             hid.stop()
@@ -128,19 +141,22 @@ struct KreoBeatCLI {
                 timestamp: now
             )
             let palette = colorCoord.resolvePalette(
-                source: colorSource,
+                source: (mode == .screenAmbilight && colorSource == .auto) ? .screenColors : colorSource,
                 nowPlaying: nowPlaying.currentInfo,
                 spectralColor: metrics.spectralColor,
-                screenPalette: nil,
+                screenPalette: screenSampler.latestPalette,
                 customPalette: .defaultWarmOrange,
                 dt: dt
             )
+            let activeGrid = (needsScreen && !screenSampler.latestGrid.isEmpty) ? screenSampler.latestGrid : nil
             let frame = visualizer.renderFrame(
                 mode: mode,
                 metrics: metrics,
                 palette: palette,
                 brightness: brightness,
-                dt: dt
+                dt: dt,
+                layout: hid.detectedLayout,
+                screenGrid: activeGrid
             )
             hid.submitFrame(frame, mode: proto)
 

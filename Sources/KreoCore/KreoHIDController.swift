@@ -27,8 +27,33 @@ public enum KeyboardConnectionState: Equatable, Sendable {
     }
 }
 
+public struct ConnectedKeyboardInfo: Equatable, Sendable {
+    public let productName: String
+    public let manufacturer: String
+    public let vendorID: Int
+    public let productID: Int
+    public let streamKind: StreamHeaderKind
+    public let reportLength: Int
+    public let inferredPreset: KeyboardLayoutPreset
+
+    public var vidPidLabel: String {
+        String(format: "0x%04X:0x%04X", vendorID, productID)
+    }
+
+    public var displayTitle: String {
+        if manufacturer.isEmpty {
+            return productName
+        }
+        if productName.localizedCaseInsensitiveContains(manufacturer) {
+            return productName
+        }
+        return "\(productName)"
+    }
+}
+
 public final class KreoHIDController: @unchecked Sendable {
     public var onConnectionChange: ((KeyboardConnectionState) -> Void)?
+    public var onLayoutDetected: ((KeyboardLayout) -> Void)?
 
     public private(set) var connectionState: KeyboardConnectionState = .disconnected {
         didSet {
@@ -36,6 +61,17 @@ public final class KreoHIDController: @unchecked Sendable {
             let state = connectionState
             DispatchQueue.main.async { [weak self] in
                 self?.onConnectionChange?(state)
+            }
+        }
+    }
+
+    public private(set) var connectedDeviceInfo: ConnectedKeyboardInfo?
+    public private(set) var detectedLayout: KeyboardLayout = KreoKeyMatrix.swarm75Layout {
+        didSet {
+            guard oldValue != detectedLayout else { return }
+            let layout = detectedLayout
+            DispatchQueue.main.async { [weak self] in
+                self?.onLayoutDetected?(layout)
             }
         }
     }
@@ -53,6 +89,8 @@ public final class KreoHIDController: @unchecked Sendable {
     private var usbManager: IOHIDManager?
     private var dongleManager: IOHIDManager?
     private var usbDevice: IOHIDDevice?
+    private var activeStreamKind: StreamHeaderKind = .standard0608
+    private var activeReportLength: Int = KreoProtocol.reportLength
     private var donglePresent = false
     private var didRequestAccessThisSession = false
     private var permissionRetryTimer: Timer?
@@ -101,6 +139,9 @@ public final class KreoHIDController: @unchecked Sendable {
             dongleManager = nil
         }
         usbDevice = nil
+        connectedDeviceInfo = nil
+        activeStreamKind = .standard0608
+        activeReportLength = KreoProtocol.reportLength
         donglePresent = false
         preparedCustomMode = false
     }
@@ -198,18 +239,39 @@ public final class KreoHIDController: @unchecked Sendable {
     }
 
     private func sendFrameSync(dev: IOHIDDevice, frame: [LEDColor], mode: StreamProtocolMode) {
+        let kind = activeStreamKind
+        let len = activeReportLength
+
         switch mode {
         case .liveInterleaved:
             preparedCustomMode = false
-            let pkt = KreoProtocol.buildLiveStreamInterleavedReport(frame: frame)
+            let pkt = KreoProtocol.buildLiveStreamInterleavedReport(
+                frame: frame,
+                streamKind: kind,
+                reportLength: len
+            )
             _ = setFeatureReport(dev, pkt)
 
         case .livePlanar:
             preparedCustomMode = false
-            let pkt = KreoProtocol.buildLiveStreamPlanarReport(frame: frame)
+            let pkt = KreoProtocol.buildLiveStreamPlanarReport(
+                frame: frame,
+                streamKind: kind,
+                reportLength: len
+            )
             _ = setFeatureReport(dev, pkt)
 
         case .customPlanar:
+            if kind == .variant080A {
+                // Variant 0x08 0x0A firmware uses live interleaved RAM streaming rather than 0x06 0x06 custom flash writes
+                let pkt = KreoProtocol.buildLiveStreamInterleavedReport(
+                    frame: frame,
+                    streamKind: kind,
+                    reportLength: len
+                )
+                _ = setFeatureReport(dev, pkt)
+                return
+            }
             if !preparedCustomMode {
                 let base = savedProfile128 ?? KreoProtocol.defaultProfile128()
                 if KreoProtocol.parseModeID(from: base) != KreoProtocol.customModeID {
@@ -223,7 +285,7 @@ public final class KreoHIDController: @unchecked Sendable {
                 _ = exchangeCommand(dev, command: KreoProtocol.prepareCustomWriteCommand)
                 preparedCustomMode = true
             }
-            let pkt = KreoProtocol.buildCustomPlanarReport(frame: frame)
+            let pkt = KreoProtocol.buildCustomPlanarReport(frame: frame, reportLength: len)
             _ = setFeatureReport(dev, pkt)
 
         case .globalStatic:
@@ -231,6 +293,13 @@ public final class KreoHIDController: @unchecked Sendable {
             let now = CFAbsoluteTimeGetCurrent()
             guard now - lastStaticSendTime >= 0.08 else { return }
             lastStaticSendTime = now
+            if kind == .variant080A {
+                let avg = averageFrameColor(frame)
+                let uniform = Array(repeating: avg.color.scaled(by: Double(avg.brightness255) / 255.0), count: KreoProtocol.ledCount)
+                let pkt = KreoProtocol.buildLiveStreamInterleavedReport(frame: uniform, streamKind: kind, reportLength: len)
+                _ = setFeatureReport(dev, pkt)
+                return
+            }
             let avg = averageFrameColor(frame)
             let pal = KreoProtocol.buildStaticPaletteReport(color: avg.color)
             _ = setFeatureReport(dev, pal)
@@ -260,9 +329,8 @@ public final class KreoHIDController: @unchecked Sendable {
 
     private func startUSBWatcher() {
         let mgr = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        // Match all vendor-defined 0xFF00 HID interfaces and filter for compatible BY Tech / SinoWealth RGB keyboards
         let match: [String: Any] = [
-            kIOHIDVendorIDKey: KreoProtocol.vendorID,
-            kIOHIDProductIDKey: KreoProtocol.productID,
             kIOHIDDeviceUsagePageKey: KreoProtocol.usagePage,
         ]
         IOHIDManagerSetDeviceMatching(mgr, match as CFDictionary)
@@ -282,9 +350,10 @@ public final class KreoHIDController: @unchecked Sendable {
         if rc == kIOReturnSuccess {
             // Also synchronously inspect already-attached devices in case callback timing lags
             if let devices = IOHIDManagerCopyDevices(mgr) as? Set<IOHIDDevice>,
-               let firstDev = devices.first,
                usbDevice == nil {
-                handleUSBAttach(firstDev)
+                if let supportedDev = devices.first(where: { isSupportedHIDDevice($0) }) {
+                    handleUSBAttach(supportedDev)
+                }
             }
         } else {
             lastError = String(format: "HID manager open failed (0x%08x)", rc)
@@ -295,6 +364,78 @@ public final class KreoHIDController: @unchecked Sendable {
             }
         }
         usbManager = mgr
+    }
+
+    private func inspectHIDProperties(_ dev: IOHIDDevice) -> (vid: Int, pid: Int, usagePage: Int, product: String, manufacturer: String, maxFeatureReportSize: Int, streamKind: StreamHeaderKind)? {
+        let vid = (IOHIDDeviceGetProperty(dev, kIOHIDVendorIDKey as CFString) as? NSNumber)?.intValue ?? 0
+        let pid = (IOHIDDeviceGetProperty(dev, kIOHIDProductIDKey as CFString) as? NSNumber)?.intValue ?? 0
+        let hasVendorPage = deviceExposesUsagePage(dev, targetPage: KreoProtocol.usagePage)
+        let usagePage = hasVendorPage
+            ? KreoProtocol.usagePage
+            : ((IOHIDDeviceGetProperty(dev, kIOHIDPrimaryUsagePageKey as CFString) as? NSNumber)?.intValue
+                ?? (IOHIDDeviceGetProperty(dev, kIOHIDDeviceUsagePageKey as CFString) as? NSNumber)?.intValue
+                ?? 0)
+        let product = (IOHIDDeviceGetProperty(dev, kIOHIDProductKey as CFString) as? String) ?? "Compatible Keyboard"
+        let manufacturer = (IOHIDDeviceGetProperty(dev, kIOHIDManufacturerKey as CFString) as? String) ?? ""
+        let maxFeature = (IOHIDDeviceGetProperty(dev, kIOHIDMaxFeatureReportSizeKey as CFString) as? NSNumber)?.intValue ?? 0
+
+        guard SupportedKeyboards.isSupportedHIDDevice(
+            vendorID: vid,
+            productID: pid,
+            usagePage: usagePage,
+            productName: product,
+            maxFeatureReportSize: maxFeature
+        ) else {
+            return nil
+        }
+
+        let streamKind = detectStreamKind(for: dev, vendorID: vid, productID: pid)
+        return (vid, pid, usagePage, product, manufacturer, maxFeature, streamKind)
+    }
+
+    private func deviceExposesUsagePage(_ dev: IOHIDDevice, targetPage: Int) -> Bool {
+        if let primary = (IOHIDDeviceGetProperty(dev, kIOHIDPrimaryUsagePageKey as CFString) as? NSNumber)?.intValue,
+           primary == targetPage {
+            return true
+        }
+        if let single = (IOHIDDeviceGetProperty(dev, kIOHIDDeviceUsagePageKey as CFString) as? NSNumber)?.intValue,
+           single == targetPage {
+            return true
+        }
+        if let pairs = IOHIDDeviceGetProperty(dev, kIOHIDDeviceUsagePairsKey as CFString) as? [[String: Any]] {
+            if pairs.contains(where: { ($0[kIOHIDDeviceUsagePageKey as String] as? NSNumber)?.intValue == targetPage }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func isSupportedHIDDevice(_ dev: IOHIDDevice) -> Bool {
+        inspectHIDProperties(dev) != nil
+    }
+
+    private func detectStreamKind(for dev: IOHIDDevice, vendorID: Int, productID: Int) -> StreamHeaderKind {
+        if let descriptor = IOHIDDeviceGetProperty(dev, kIOHIDReportDescriptorKey as CFString) as? Data {
+            let bytes = [UInt8](descriptor)
+            var hasReport06 = false
+            var hasReport08 = false
+            if bytes.count >= 2 {
+                for i in 0..<(bytes.count - 1) where bytes[i] == 0x85 {
+                    if bytes[i + 1] == 0x06 { hasReport06 = true }
+                    if bytes[i + 1] == 0x08 { hasReport08 = true }
+                }
+            }
+            if hasReport08 && !hasReport06 {
+                return .variant080A
+            }
+            if hasReport06 {
+                return .standard0608
+            }
+        }
+        if let entry = SupportedKeyboards.catalog.first(where: { $0.vendorID == vendorID && $0.productID == productID }) {
+            return entry.streamKind
+        }
+        return .standard0608
     }
 
     private func startDongleWatcher() {
@@ -327,9 +468,12 @@ public final class KreoHIDController: @unchecked Sendable {
     }
 
     private func handleUSBAttach(_ dev: IOHIDDevice) {
-        let product = (IOHIDDeviceGetProperty(dev, kIOHIDProductKey as CFString) as? String) ?? "Kreo Swarm"
+        guard let info = inspectHIDProperties(dev) else { return }
+        if usbDevice != nil { return }
+
+        let product = info.product
         let rc = IOHIDDeviceOpen(dev, IOOptionBits(kIOHIDOptionsTypeNone))
-        log.notice("IOHIDDeviceOpen(\(product, privacy: .public)) rc=\(String(format: "0x%08x", rc), privacy: .public)")
+        log.notice("IOHIDDeviceOpen(\(product, privacy: .public) VID=\(String(format: "0x%04X", info.vid), privacy: .public) PID=\(String(format: "0x%04X", info.pid), privacy: .public)) rc=\(String(format: "0x%08x", rc), privacy: .public)")
 
         guard rc == kIOReturnSuccess else {
             lastError = String(format: "Failed to open %@ (0x%08x)", product, rc)
@@ -347,17 +491,45 @@ public final class KreoHIDController: @unchecked Sendable {
             return
         }
 
+        let preset = SupportedKeyboards.inferPreset(
+            productName: product,
+            vendorID: info.vid,
+            productID: info.pid
+        )
+        let negotiatedLength = info.maxFeatureReportSize >= KreoProtocol.reportLength
+            ? KreoProtocol.reportLength
+            : max(300, info.maxFeatureReportSize)
+
         usbDevice = dev
+        activeStreamKind = info.streamKind
+        activeReportLength = negotiatedLength
+        connectedDeviceInfo = ConnectedKeyboardInfo(
+            productName: product,
+            manufacturer: info.manufacturer,
+            vendorID: info.vid,
+            productID: info.pid,
+            streamKind: info.streamKind,
+            reportLength: negotiatedLength,
+            inferredPreset: preset
+        )
+        detectedLayout = SupportedKeyboards.layout(for: preset)
         preparedCustomMode = false
         lastError = nil
         permissionRetryTimer?.invalidate()
         permissionRetryTimer = nil
 
-        hidQueue.async { [weak self] in
-            guard let self else { return }
-            if let rx = self.exchangeCommand(dev, command: KreoProtocol.readProfileCommand),
-               rx.count >= 8 + KreoProtocol.profileSize {
-                self.savedProfile128 = Array(rx[8..<(8 + KreoProtocol.profileSize)])
+        if info.streamKind == .standard0608 {
+            hidQueue.async { [weak self] in
+                guard let self else { return }
+                if let rx = self.exchangeCommand(dev, command: KreoProtocol.readProfileCommand),
+                   rx.count >= 8 + KreoProtocol.profileSize {
+                    self.savedProfile128 = Array(rx[8..<(8 + KreoProtocol.profileSize)])
+                }
+                if negotiatedLength >= KreoProtocol.reportLength,
+                   let keymapRx = self.exchangeCommand(dev, command: KreoProtocol.readKeymapCommand),
+                   let discovered = SupportedKeyboards.layoutFromKeymapResponse(keymapRx, deviceName: product) {
+                    self.detectedLayout = discovered
+                }
             }
         }
 
@@ -367,6 +539,9 @@ public final class KreoHIDController: @unchecked Sendable {
     private func handleUSBRemove(_ dev: IOHIDDevice) {
         guard usbDevice == dev else { return }
         usbDevice = nil
+        connectedDeviceInfo = nil
+        activeStreamKind = .standard0608
+        activeReportLength = KreoProtocol.reportLength
         preparedCustomMode = false
         connectionState = donglePresent ? .wirelessDongleOnly : .disconnected
     }
@@ -390,15 +565,17 @@ public final class KreoHIDController: @unchecked Sendable {
     }
 
     private func exchangeCommand(_ dev: IOHIDDevice, command: [UInt8]) -> [UInt8]? {
-        var tx = [UInt8](repeating: 0, count: KreoProtocol.reportLength)
-        tx[0] = KreoProtocol.reportID
+        let reportLen = max(64, activeReportLength)
+        let reportID = KreoProtocol.reportID
+        var tx = [UInt8](repeating: 0, count: reportLen)
+        tx[0] = reportID
         for (idx, b) in command.enumerated() where idx + 1 < tx.count {
             tx[idx + 1] = b
         }
         guard setFeatureReport(dev, tx) else { return nil }
-        var rx = [UInt8](repeating: 0, count: KreoProtocol.reportLength)
-        var len: CFIndex = KreoProtocol.reportLength
-        let rc = IOHIDDeviceGetReport(dev, kIOHIDReportTypeFeature, CFIndex(KreoProtocol.reportID), &rx, &len)
+        var rx = [UInt8](repeating: 0, count: reportLen)
+        var len: CFIndex = reportLen
+        let rc = IOHIDDeviceGetReport(dev, kIOHIDReportTypeFeature, CFIndex(reportID), &rx, &len)
         guard rc == kIOReturnSuccess else { return nil }
         return Array(rx.prefix(Int(len)))
     }

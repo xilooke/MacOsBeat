@@ -8,6 +8,7 @@ import Visualizers
 struct ContentView: View {
     @ObservedObject var coordinator: SyncCoordinator
     @State private var showHardwareDrawer = false
+    @State private var showSupportedKeyboards = false
 
     // Warm light orange & white palette tokens
     private let accentOrange = Color(red: 0.98, green: 0.51, blue: 0.20)     // #FA8233
@@ -23,6 +24,10 @@ struct ContentView: View {
                 headerBar
                 if case .permissionDenied = coordinator.connectionState {
                     permissionBanner
+                }
+                if (coordinator.colorSource == .screenColors || coordinator.visualizerMode == .screenAmbilight),
+                   case .denied(let msg) = coordinator.screenAccessStatus {
+                    screenPermissionBanner(message: msg)
                 }
                 nowPlayingAndMeterCard
                 keyboardSection
@@ -45,6 +50,9 @@ struct ContentView: View {
             )
         )
         .preferredColorScheme(.light)
+        .sheet(isPresented: $showSupportedKeyboards) {
+            supportedKeyboardsSheet
+        }
     }
 
     private var headerBar: some View {
@@ -61,6 +69,16 @@ struct ContentView: View {
                         .background(softPeachFill, in: Capsule())
                         .overlay(Capsule().strokeBorder(lightOrange.opacity(0.45), lineWidth: 0.8))
                         .foregroundStyle(accentOrange)
+                    if let kb = coordinator.connectedKeyboard {
+                        Text("\(kb.displayTitle) • \(kb.vidPidLabel)")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.white, in: Capsule())
+                            .overlay(Capsule().strokeBorder(cardBorder, lineWidth: 0.8))
+                            .foregroundStyle(inkSecondary)
+                            .lineLimit(1)
+                    }
                 }
 
                 HStack(spacing: 6) {
@@ -146,6 +164,50 @@ struct ContentView: View {
         case .permissionDenied: return Color(red: 0.88, green: 0.32, blue: 0.24)
         case .disconnected: return Color(white: 0.65)
         }
+    }
+
+    private func screenPermissionBanner(message: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "rectangle.dashed.badge.record")
+                .font(.title3)
+                .foregroundStyle(accentOrange)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Screen Recording Access Required for Live Screen Sync")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(inkPrimary)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(inkSecondary)
+            }
+
+            Spacer()
+
+            Button("Open Settings") {
+                coordinator.openScreenRecordingSettings()
+            }
+            .buttonStyle(.bordered)
+            .tint(accentOrange)
+
+            Button("Retry") {
+                coordinator.retryScreenCapture()
+            }
+            .buttonStyle(.bordered)
+            .tint(accentOrange)
+
+            Button("Reopen App") {
+                coordinator.relaunchApp()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(accentOrange)
+        }
+        .padding(12)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(accentOrange.opacity(0.55), lineWidth: 1.2)
+        )
+        .shadow(color: accentOrange.opacity(0.08), radius: 8, y: 3)
     }
 
     private var nowPlayingAndMeterCard: some View {
@@ -278,12 +340,19 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             KeyboardPreviewView(
                 frame: coordinator.currentFrame,
-                beatEnvelope: coordinator.metrics.beatEnvelope
+                beatEnvelope: coordinator.metrics.beatEnvelope,
+                layout: coordinator.activeLayout
             )
-            Text(coordinator.visualizerMode.description)
-                .font(.caption)
-                .foregroundStyle(inkSecondary)
-                .padding(.horizontal, 4)
+            HStack {
+                Text(coordinator.visualizerMode.description)
+                    .font(.caption)
+                    .foregroundStyle(inkSecondary)
+                Spacer()
+                Text("\(coordinator.activeLayout.name) • \(coordinator.activeLayout.keys.count) keys")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(inkSecondary.opacity(0.85))
+            }
+            .padding(.horizontal, 4)
         }
     }
 
@@ -340,18 +409,25 @@ struct ContentView: View {
                     .pickerStyle(.menu)
                     .tint(accentOrange)
 
-                    if coordinator.colorSource == .screenColors,
-                       case .denied(let msg) = coordinator.screenAccessStatus {
-                        HStack {
-                            Text(msg)
+                    if (coordinator.colorSource == .screenColors || coordinator.visualizerMode == .screenAmbilight),
+                       case .denied = coordinator.screenAccessStatus {
+                        HStack(spacing: 6) {
+                            Text("Needs Screen Recording permission")
                                 .font(.caption2)
                                 .foregroundStyle(accentOrange)
                             Spacer()
-                            Button("Grant Access") {
-                                coordinator.requestScreenRecordingAccess()
+                            Button("Open Settings") {
+                                coordinator.openScreenRecordingSettings()
                             }
                             .font(.caption2)
                             .buttonStyle(.bordered)
+                            .tint(accentOrange)
+                            .controlSize(.mini)
+                            Button("Retry") {
+                                coordinator.retryScreenCapture()
+                            }
+                            .font(.caption2)
+                            .buttonStyle(.borderedProminent)
                             .tint(accentOrange)
                             .controlSize(.mini)
                         }
@@ -487,12 +563,17 @@ struct ContentView: View {
     }
 
     private var hardwareDrawer: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("HARDWARE DIAGNOSTICS & PROTOCOL")
+                Text("HARDWARE DIAGNOSTICS, PROTOCOL & KEYBOARD LAYOUT")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(inkSecondary)
                 Spacer()
+                if let kb = coordinator.connectedKeyboard {
+                    Text("\(kb.vidPidLabel) • \(kb.streamKind == .variant080A ? "0x08 0x0A" : "0x06 0x08") (\(kb.reportLength)B)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(inkSecondary)
+                }
                 Text(String(format: "USB HID Write: %.1f ms", coordinator.hidLatencyMs))
                     .font(.caption.monospaced())
                     .foregroundStyle(inkSecondary)
@@ -504,9 +585,27 @@ struct ContentView: View {
                         Text(mode.displayName).tag(mode)
                     }
                 }
-                .frame(maxWidth: 320)
+                .frame(maxWidth: 270)
                 .tint(accentOrange)
 
+                Picker("Keyboard Layout", selection: $coordinator.layoutPreset) {
+                    ForEach(KeyboardLayoutPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+                .frame(maxWidth: 270)
+                .tint(accentOrange)
+
+                Spacer()
+
+                Button("Supported Keyboards (\(SupportedKeyboards.catalog.count)+)") {
+                    showSupportedKeyboards = true
+                }
+                .buttonStyle(.bordered)
+                .tint(accentOrange)
+            }
+
+            HStack(spacing: 12) {
                 Toggle("Restore hardware preset on pause/quit", isOn: $coordinator.restoreOnPause)
                     .font(.caption)
                     .foregroundStyle(inkPrimary)
@@ -540,6 +639,60 @@ struct ContentView: View {
                 .strokeBorder(cardBorder, lineWidth: 1)
         )
         .shadow(color: accentOrange.opacity(0.06), radius: 10, y: 4)
+    }
+
+    private var supportedKeyboardsSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Supported USB-C Keyboards")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(inkPrimary)
+                    Text("Auto-detects any BY Tech / SinoWealth 0xFF00 keyboard (plus known VID:PID models below)")
+                        .font(.caption)
+                        .foregroundStyle(inkSecondary)
+                }
+                Spacer()
+                Button("Done") {
+                    showSupportedKeyboards = false
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accentOrange)
+            }
+
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(SupportedKeyboards.catalog) { entry in
+                        HStack {
+                            Text(entry.brand)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(accentOrange)
+                                .frame(width: 130, alignment: .leading)
+                            Text(entry.model)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(inkPrimary)
+                            Spacer()
+                            Text(entry.vidPidLabel)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(inkSecondary)
+                            Text(entry.streamKind == .variant080A ? "0x08 0x0A" : "0x06 0x08")
+                                .font(.caption2.monospaced())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(softPeachFill, in: Capsule())
+                                .foregroundStyle(accentOrange)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color(red: 0.992, green: 0.985, blue: 0.978), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 560, height: 480)
+        .background(Color.white)
+        .preferredColorScheme(.light)
     }
 
     private func sliderRow(

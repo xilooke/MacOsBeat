@@ -30,5 +30,7 @@
     <string>MacOsBeat reads the current song title and album cover from Apple Music or Spotify to match keyboard colors to your music.</string>
     <key>NSInputMonitoringUsageDescription</key>
     <string>MacOsBeat uses USB HID Input Monitoring access to stream live beat-synced RGB colors to a compatible keyboard.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>MacOsBeat samples live on-screen colors to sync your compatible keyboard RGB lighting with what is on display.</string>
 </dict>
 </plist>

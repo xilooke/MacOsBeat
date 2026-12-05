@@ -4,17 +4,23 @@ import SwiftUI
 struct KeyboardPreviewView: View {
     let frame: [LEDColor]
     let beatEnvelope: Double
+    var layout: KeyboardLayout = KreoKeyMatrix.swarm75Layout
 
     var body: some View {
         GeometryReader { geo in
             let padding: CGFloat = 14
-            let innerW = max(200, geo.size.width - padding * 2)
-            let unit = innerW / 16.0
-            let gap: CGFloat = max(2.5, unit * 0.11)
-            let totalH = unit * 6.0
+            let maxW = max(200, geo.size.width - padding * 2)
+            let maxH = max(120, geo.size.height - padding * 2)
+            let unit = min(
+                maxW / CGFloat(layout.widthUnits),
+                maxH / CGFloat(layout.rows)
+            )
+            let gap: CGFloat = max(2.0, unit * 0.11)
+            let innerW = unit * CGFloat(layout.widthUnits)
+            let totalH = unit * CGFloat(layout.rows)
 
-            ZStack(alignment: .topLeading) {
-                // Clean matte warm-white Kreo Swarm chassis
+            ZStack(alignment: .center) {
+                // Clean matte warm-white keyboard chassis
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(
                         LinearGradient(
@@ -34,10 +40,11 @@ struct KeyboardPreviewView: View {
                             )
                     )
                     .shadow(color: Color(red: 0.80, green: 0.48, blue: 0.24).opacity(0.10), radius: 14, y: 6)
+                    .frame(width: innerW + padding * 2, height: totalH + padding * 2)
 
                 ZStack(alignment: .topLeading) {
-                    ForEach(KreoKeyMatrix.keys) { key in
-                        let rgb = key.ledIndex < frame.count ? frame[key.ledIndex] : .black
+                    ForEach(layout.keys) { key in
+                        let rgb = (key.ledIndex >= 0 && key.ledIndex < frame.count) ? frame[key.ledIndex] : .black
                         let ledColor = Color(
                             red: Double(rgb.r) / 255.0,
                             green: Double(rgb.g) / 255.0,
